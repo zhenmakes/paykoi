@@ -1,0 +1,18 @@
+# Local credentials and payment fixtures
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+/secrets/
+
+# Local builds and test output
+/bin/
+*.test
+*.test.exe
+coverage.out
+coverage.html
+go.work
+go.work.sum
