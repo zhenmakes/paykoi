@@ -1,3 +1,5 @@
-// Package paykoi is the core of PayKoi, a multi-provider payment SDK for Go.
-// The project is in its planning phase and has no payment integrations yet.
+// Copyright 2026 zhenmakes
+// SPDX-License-Identifier: Apache-2.0
+
+// Package paykoi defines payment types and interfaces shared by payment providers.
 package paykoi
