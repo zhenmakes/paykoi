@@ -13,7 +13,11 @@
 
 顾客扫码用 `StartQR`，收银员扫顾客的付款码用 `PayBarcode`。后者可能立即扣款。等待顾客确认或通信超时时，请按原订单号查单。参见[付款码支付与交易撤销](docs/alipay-barcode.md)和[收银台查单示例](examples/alipaybarcode/flow.go)。
 
-## 运行直连沙箱示例
+## Stripe 测试支付
+
+[Stripe Checkout](docs/stripe.md) 已支持托管式一次性收款、多币种金额、按幂等键创建会话、重开未付款会话、主动查单和 Webhook 验签。使用官方 `stripe-go`，仅接受测试密钥。测试用例使用本地合成响应，尚未完成真实沙箱验收。
+
+## 运行支付宝直连沙箱示例
 
 1. 在[支付宝开放平台](https://open.alipay.com/)准备沙箱应用、商家 UID 和[沙箱买家账号](https://aipay.alipay.com/article/3725)。在沙箱应用中配置应用公钥。
 2. 将沙箱应用私钥和**支付宝公钥**保存在仓库外。前者用于签名，后者用于验签。使用两把不同的 RSA 密钥，至少 2048 位，支持 PEM 或 Base64 DER。
@@ -99,7 +103,7 @@ go test -count=1 ./...
 go vet ./...
 ```
 
-测试使用临时生成的密钥、进程内 HTTP 响应和自造账单，无需商户账号。后续计划覆盖支付宝沙箱联调、商户账单格式验证、Stripe Checkout、易支付、微信支付 V3、PayPal 和订阅管理。
+测试使用临时生成的密钥、进程内 HTTP 响应和自造账单，无需商户账号。后续计划覆盖支付宝沙箱联调、商户账单格式验证、Stripe 沙箱联调、易支付、微信支付 V3、PayPal 和订阅管理。
 
 ## 模型设计草案
 
@@ -107,6 +111,6 @@ go vet ./...
 
 ## License
 
-PayKoi is a Go payment SDK. Direct Alipay merchants can use desktop, mobile web and app checkout. The [ISV integration](docs/alipay-isv.md) supports merchant authorization and token refresh. Both modes support QR checkout, [customer-presented barcode payments and explicit reversals](docs/alipay-barcode.md), queries, closing unpaid trades, refunds, verified notifications and [statement reconciliation](docs/alipay-bills.md). [Environment and certificate configuration](docs/alipay-certificates.md) covers explicit production selection, RSA public keys and certificate rotation. The default is sandbox V2. Live merchant validation is pending.
+PayKoi is a Go payment SDK. The [Stripe adapter](docs/stripe.md) supports one-time hosted Checkout, multiple currencies, session recovery, status lookup and verified webhooks in test mode. Direct Alipay merchants can use desktop, mobile web and app checkout. The [ISV integration](docs/alipay-isv.md) supports merchant authorization and token refresh. Both modes support QR checkout, [customer-presented barcode payments and explicit reversals](docs/alipay-barcode.md), queries, closing unpaid trades, refunds, verified notifications and [statement reconciliation](docs/alipay-bills.md). [Environment and certificate configuration](docs/alipay-certificates.md) covers explicit production selection, RSA public keys and certificate rotation. The default is sandbox V2. Live merchant validation is pending.
 
 Licensed under [Apache License 2.0](LICENSE).
