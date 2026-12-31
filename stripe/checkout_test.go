@@ -137,7 +137,7 @@ func TestStartValidation(t *testing.T) {
 		t.Fatal("accepted a per-order webhook")
 	}
 	for _, origin := range []string{"http://localhost:8080", "http://127.0.0.1", "http://[::1]:4321/return"} {
-		if !validReturnURL(origin) {
+		if !c.validReturnURL(origin) {
 			t.Fatal("expected loopback URL")
 		}
 	}
@@ -207,7 +207,7 @@ func TestLookupSession(t *testing.T) {
 		{"complete", "unpaid", `"pi_123"`, paykoi.PaymentPending},
 		{"expired", "unpaid", "null", paykoi.PaymentClosed},
 		{"complete", "paid", `"pi_123"`, paykoi.PaymentPaid},
-		{"complete", "paid", `{"id":"pi_123","object":"payment_intent","status":"succeeded","amount_received":1234,"currency":"usd"}`, paykoi.PaymentPaid},
+		{"complete", "paid", `{"id":"pi_123","object":"payment_intent","livemode":false,"status":"succeeded","amount_received":1234,"currency":"usd"}`, paykoi.PaymentPaid},
 		{"complete", "no_payment_required", "null", paykoi.PaymentUnknown},
 		{"future", "unpaid", "null", paykoi.PaymentUnknown},
 	} {
@@ -223,7 +223,7 @@ func TestLookupSession(t *testing.T) {
 		if tc.intent != "null" {
 			want.PaymentID = "pi_123"
 		}
-		if err != nil || p.Account != account() || p.State != tc.state || p.RawStatus != tc.status || p.RawSubStatus != tc.payment ||
+		if err != nil || p.Account != (paykoi.AccountRef{Provider: "stripe", Environment: "test"}) || p.State != tc.state || p.RawStatus != tc.status || p.RawSubStatus != tc.payment ||
 			p.Ref != want || p.Amount != req.Order.Amount || p.PaidAt != nil {
 			t.Fatalf("lookup %s/%s: %+v %v", tc.status, tc.payment, p, err)
 		}

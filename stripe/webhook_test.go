@@ -67,7 +67,7 @@ func TestVerifyCheckoutEvents(t *testing.T) {
 				t.Fatalf("checkout event: %v", err)
 			}
 			p := out.Payment
-			if p.Account != account() || p.State != tc.state || p.Amount != (paykoi.Amount{Minor: 299, Currency: "USD"}) ||
+			if p.Account != (paykoi.AccountRef{Provider: "stripe", Environment: "test"}) || p.State != tc.state || p.Amount != (paykoi.Amount{Minor: 299, Currency: "USD"}) ||
 				p.Ref != (paykoi.PaymentRef{OrderID: "order1", PaymentID: "pi_123"}) {
 				t.Fatal("unexpected checkout payment")
 			}

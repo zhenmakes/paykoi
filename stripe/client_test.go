@@ -26,7 +26,16 @@ func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // to the default transport or contact a Stripe service.
 func testClient(t *testing.T, handler transportFunc) *Client {
 	t.Helper()
-	cfg := Config{APIKey: "rk_test_" + rand.Text()}
+	return clientForMode(t, false, handler)
+}
+
+func clientForMode(t *testing.T, live bool, handler transportFunc) *Client {
+	t.Helper()
+	env := "test"
+	if live {
+		env = "live"
+	}
+	cfg := Config{APIKey: "rk_" + env + "_" + rand.Text(), Live: live, WebhookSecret: "whsec_" + rand.Text()}
 	c, err := newClient(cfg, transportFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Body != nil {
 			defer r.Body.Close()
@@ -73,6 +82,8 @@ func TestConfig(t *testing.T) {
 	for _, cfg := range []Config{
 		{}, {APIKey: "sk_test_"}, {APIKey: "pk_test_" + rand.Text()},
 		{APIKey: "sk_" + "live_" + rand.Text()}, {APIKey: "rk_" + "live_" + rand.Text()},
+		{Live: true, APIKey: "rk_test_" + rand.Text()}, {Live: true, APIKey: "sk_test_" + rand.Text()},
+		{Live: true, APIKey: "pk_" + "live_" + rand.Text()},
 		{APIKey: "rk_test_" + rand.Text() + "\n"}, {APIKey: "sk_test_" + rand.Text(), WebhookSecret: "invalid"},
 	} {
 		c, err := New(cfg)

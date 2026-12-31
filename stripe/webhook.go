@@ -39,7 +39,7 @@ func (c *Client) VerifyCheckoutEvent(ctx context.Context, input paykoi.WebhookIn
 	return event, err
 }
 
-// VerifyEvents returns one observation from a Stripe test-mode webhook.
+// VerifyEvents returns one observation from a Stripe webhook.
 // Deduplicate by event ID and acknowledge only after durable acceptance.
 func (c *Client) VerifyEvents(ctx context.Context, input paykoi.WebhookInput) (paykoi.EventBatch, error) {
 	_, event, err := c.verifyEvent(ctx, input)
@@ -77,21 +77,21 @@ func (c *Client) verifyEvent(ctx context.Context, in paykoi.WebhookInput) (Check
 		errors.Is(err, sdk.ErrWebhookNotSigned) || errors.Is(err, sdk.ErrWebhookTooOld) || errors.Is(err, sdk.ErrWebhookEmptySecret) {
 		return CheckoutEvent{}, paykoi.Event{}, paykoi.ErrInvalidSignature
 	}
-	if err != nil || !testObject(raw) || e.Account != "" || e.Context != "" ||
+	if err != nil || !c.validPayload(raw) || e.Account != "" || e.Context != "" ||
 		!eventIDPattern.MatchString(e.ID) || !validText(string(e.Type), 255) ||
 		e.Created <= 0 || e.Data == nil || e.Data.Object == nil {
 		return CheckoutEvent{}, paykoi.Event{}, paykoi.ErrInvalidResponse
 	}
-	if live, present := e.Data.Object["livemode"]; present && live != false {
+	if live, present := e.Data.Object["livemode"]; present && live != c.live {
 		return CheckoutEvent{}, paykoi.Event{}, paykoi.ErrInvalidResponse
 	}
-	out, err := checkoutEvent(e)
+	out, err := c.checkoutEvent(e)
 	if err != nil {
 		return CheckoutEvent{}, paykoi.Event{}, err
 	}
 	occurred := time.Unix(e.Created, 0).UTC()
 	event := paykoi.Event{
-		Account: account(), Source: "webhook", EventID: out.ID, RawType: out.Type, Version: e.APIVersion,
+		Account: c.account(), Source: "webhook", EventID: out.ID, RawType: out.Type, Version: e.APIVersion,
 		OccurredAt: &occurred, SentAt: &sent, ReceivedAt: in.ReceivedAt.UTC(),
 	}
 	switch {
@@ -108,8 +108,8 @@ func (c *Client) verifyEvent(ctx context.Context, in paykoi.WebhookInput) (Check
 	return out, event, nil
 }
 
-func checkoutEvent(e sdk.Event) (CheckoutEvent, error) {
-	out := CheckoutEvent{ID: e.ID, Type: string(e.Type), Payment: paykoi.PaymentSnapshot{State: paykoi.PaymentUnknown}}
+func (c *Client) checkoutEvent(e sdk.Event) (CheckoutEvent, error) {
+	out := CheckoutEvent{ID: e.ID, Type: string(e.Type), Payment: paykoi.PaymentSnapshot{Account: c.account(), State: paykoi.PaymentUnknown}}
 	switch e.Type {
 	case sdk.EventTypeCheckoutSessionCompleted, sdk.EventTypeCheckoutSessionAsyncPaymentSucceeded,
 		sdk.EventTypeCheckoutSessionAsyncPaymentFailed, sdk.EventTypeCheckoutSessionExpired:
@@ -117,14 +117,14 @@ func checkoutEvent(e sdk.Event) (CheckoutEvent, error) {
 		return out, nil
 	}
 	var s sdk.CheckoutSession
-	if e.Data.Object["livemode"] != false || json.Unmarshal(e.Data.Raw, &s) != nil ||
-		s.Object != "checkout.session" || !validSessionID(s.ID) {
+	if !c.matchesMode(e.Data.Raw) || json.Unmarshal(e.Data.Raw, &s) != nil ||
+		s.Object != "checkout.session" || !c.validSessionID(s.ID) {
 		return CheckoutEvent{}, paykoi.ErrInvalidResponse
 	}
 	if s.Mode == sdk.CheckoutSessionModeSetup || s.Mode == sdk.CheckoutSessionModeSubscription {
 		return out, nil
 	}
-	p, err := sessionSnapshot(&s)
+	p, err := c.sessionSnapshot(&s)
 	if err != nil {
 		return CheckoutEvent{}, err
 	}
@@ -187,11 +187,26 @@ func signatureTime(header string) (time.Time, bool) {
 	return sent, !sent.IsZero() && time.Since(sent).Abs() <= sdk.WebhookDefaultTolerance
 }
 
-// Sandbox objects must explicitly declare livemode=false. The SDK's bool
+// Stripe sends payment_intent as an ID, null or an expanded object.
+// Only expanded objects declare their own mode. The SDK's bool alone
 // cannot distinguish a missing or null value from a genuine test object.
-func testObject(data []byte) bool {
+func (c *Client) matchesMode(data []byte) bool {
 	var fields map[string]json.RawMessage
-	if !utf8.Valid(data) || json.Unmarshal(data, &fields) != nil || string(fields["livemode"]) != "false" {
+	mode := strconv.FormatBool(c.live)
+	if json.Unmarshal(data, &fields) != nil || string(fields["livemode"]) != mode {
+		return false
+	}
+	for name, intent := range fields {
+		if strings.EqualFold(name, "payment_intent") && len(intent) > 0 && intent[0] == '{' {
+			var pi map[string]json.RawMessage
+			return json.Unmarshal(intent, &pi) == nil && string(pi["object"]) == `"payment_intent"` && string(pi["livemode"]) == mode
+		}
+	}
+	return true
+}
+
+func (c *Client) validPayload(data []byte) bool {
+	if !utf8.Valid(data) || !c.matchesMode(data) {
 		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))

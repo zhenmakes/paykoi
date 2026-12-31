@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package stripe supports one-time payments through Stripe-hosted Checkout
-// in test mode. It never selects a live account or follows API redirects.
+// in test mode by default. Live payments require explicit opt-in.
 package stripe
 
 import (
@@ -18,11 +18,12 @@ import (
 	"github.com/zhenmakes/paykoi"
 )
 
-// Config accepts a restricted test key (preferred) or a test secret key.
-// WebhookSecret is only needed to authenticate notifications.
+// Config accepts a restricted key (preferred) or a secret key for the
+// selected environment. WebhookSecret authenticates events from its endpoint.
 type Config struct {
 	APIKey        string `json:"-"`
 	WebhookSecret string `json:"-"`
+	Live          bool   `json:"-"` // false selects test mode, including when omitted.
 }
 
 func (Config) String() string     { return "stripe.Config{redacted}" }
@@ -31,29 +32,34 @@ func (c Config) GoString() string { return c.String() }
 type Client struct {
 	api           *sdk.Client
 	webhookSecret string
+	live          bool
 }
 
 func (Client) String() string     { return "stripe.Client{redacted}" }
 func (c Client) GoString() string { return c.String() }
 
-func account() paykoi.AccountRef {
-	return paykoi.AccountRef{Provider: "stripe", Environment: "test"}
+func (c *Client) account() paykoi.AccountRef {
+	env := "test"
+	if c != nil && c.live {
+		env = "live"
+	}
+	return paykoi.AccountRef{Provider: "stripe", Environment: env}
 }
 
 var (
-	apiKeyPattern = regexp.MustCompile(`^[rs]k_test_[A-Za-z0-9_-]+$`)
+	apiKeyPattern = regexp.MustCompile(`^[rs]k_(test|live)_[A-Za-z0-9_-]+$`)
 	secretPattern = regexp.MustCompile(`^whsec_[A-Za-z0-9_-]+$`)
 )
 
-// New constructs a test-mode client without sending a request. The caller
+// New constructs a client without sending a request. The caller
 // controls retries and must persist the original idempotency key and order.
 func New(cfg Config) (*Client, error) {
 	return newClient(cfg, http.DefaultTransport)
 }
 
 func newClient(cfg Config, transport http.RoundTripper) (*Client, error) {
-	if !apiKeyPattern.MatchString(cfg.APIKey) {
-		return nil, fmt.Errorf("%w: expected a Stripe test API key", paykoi.ErrInvalidRequest)
+	if match := apiKeyPattern.FindStringSubmatch(cfg.APIKey); match == nil || (match[1] == "live") != cfg.Live {
+		return nil, fmt.Errorf("%w: invalid Stripe API key for this environment", paykoi.ErrInvalidRequest)
 	}
 	if cfg.WebhookSecret != "" && !secretPattern.MatchString(cfg.WebhookSecret) {
 		return nil, fmt.Errorf("%w: invalid Stripe webhook secret", paykoi.ErrInvalidRequest)
@@ -71,6 +77,7 @@ func newClient(cfg Config, transport http.RoundTripper) (*Client, error) {
 	return &Client{
 		api:           sdk.NewClient(cfg.APIKey, sdk.WithBackends(backends)),
 		webhookSecret: cfg.WebhookSecret,
+		live:          cfg.Live,
 	}, nil
 }
 
@@ -93,14 +100,14 @@ func (t boundedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // SDK errors may contain the request URL, credentials, or a raw response.
 // A transport failure cannot establish the outcome of a write.
-func checkResponse(s *sdk.CheckoutSession, err error) error {
+func (c *Client) checkResponse(s *sdk.CheckoutSession, err error) error {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
 		return context.DeadlineExceeded
 	case err != nil, s == nil, s.LastResponse == nil, s.LastResponse.StatusCode != http.StatusOK,
-		len(s.LastResponse.RawJSON) > maxResponse, !testObject(s.LastResponse.RawJSON):
+		len(s.LastResponse.RawJSON) > maxResponse, !c.validPayload(s.LastResponse.RawJSON):
 		return paykoi.ErrInvalidResponse
 	}
 	return nil

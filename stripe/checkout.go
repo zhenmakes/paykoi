@@ -23,13 +23,14 @@ import (
 var _ paykoi.Starter = (*Client)(nil)
 
 var (
-	sessionPattern     = regexp.MustCompile(`^cs_test_[A-Za-z0-9_-]+$`)
+	sessionPattern     = regexp.MustCompile(`^cs_(test|live)_[A-Za-z0-9_-]+$`)
 	paymentPattern     = regexp.MustCompile(`^pi_[A-Za-z0-9_-]+$`)
 	idempotencyPattern = regexp.MustCompile(`^[!-\x7e]{1,255}$`)
 )
 
-func validSessionID(id string) bool {
-	return len(id) <= 255 && !strings.Contains(id, "_secret_") && sessionPattern.MatchString(id)
+func (c *Client) validSessionID(id string) bool {
+	return len(id) <= 255 && !strings.Contains(id, "_secret_") && sessionPattern.MatchString(id) &&
+		strings.HasPrefix(id, "cs_"+c.account().Environment+"_")
 }
 
 func validPaymentID(id string) bool {
@@ -43,12 +44,12 @@ func validText(s string, maxChars int) bool {
 
 func validOrderID(id string) bool { return validText(id, 200) }
 
-func validReturnURL(raw string) bool {
+func (c *Client) validReturnURL(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, " \\") || !validText(raw, 2048) {
 		return false
 	}
-	return u.Scheme == "https" || (u.Scheme == "http" &&
+	return u.Scheme == "https" || (!c.live && u.Scheme == "http" &&
 		(u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))
 }
 
@@ -88,7 +89,7 @@ func integrationIdentifier(key string) string {
 	return "paykoi_checkout_" + string(suffix[:])
 }
 
-// Start creates a test-mode Checkout Session. Supply a unique random
+// Start creates a Checkout Session. Supply a unique random
 // IdempotencyKey and reuse it with identical parameters on retries.
 // ReturnURL is used for success and cancellation. A browser return never
 // establishes payment. Register webhook endpoints separately in Stripe.
@@ -98,7 +99,7 @@ func (c *Client) Start(ctx context.Context, req paykoi.StartRequest) (paykoi.Che
 		return paykoi.CheckoutSession{}, fmt.Errorf("%w: per-order Stripe notifications", paykoi.ErrUnsupported)
 	}
 	amount, ok := unitAmount(o.Amount)
-	if c == nil || c.api == nil || !ok || !validOrderID(o.OrderID) || !validText(o.Subject, 250) || !validReturnURL(o.ReturnURL) ||
+	if c == nil || c.api == nil || !ok || !validOrderID(o.OrderID) || !validText(o.Subject, 250) || !c.validReturnURL(o.ReturnURL) ||
 		!idempotencyPattern.MatchString(req.IdempotencyKey) {
 		return paykoi.CheckoutSession{}, paykoi.ErrInvalidRequest
 	}
@@ -130,10 +131,10 @@ func (c *Client) Start(ctx context.Context, req paykoi.StartRequest) (paykoi.Che
 		return paykoi.CheckoutSession{}, err
 	}
 	s, err := c.api.V1CheckoutSessions.Create(ctx, params)
-	if err = checkResponse(s, err); err != nil {
+	if err = c.checkResponse(s, err); err != nil {
 		return paykoi.CheckoutSession{}, err
 	}
-	return checkout(s, o)
+	return c.checkout(s, o)
 }
 
 // Resume retrieves the existing redirect without creating another session.
@@ -146,11 +147,11 @@ func (c *Client) Resume(ctx context.Context, sessionID string, order paykoi.Crea
 	if err != nil {
 		return paykoi.CheckoutSession{}, err
 	}
-	return checkout(s, order)
+	return c.checkout(s, order)
 }
 
-func checkout(s *sdk.CheckoutSession, order paykoi.CreateRequest) (paykoi.CheckoutSession, error) {
-	p, err := sessionSnapshot(s)
+func (c *Client) checkout(s *sdk.CheckoutSession, order paykoi.CreateRequest) (paykoi.CheckoutSession, error) {
+	p, err := c.sessionSnapshot(s)
 	if err != nil || p.Ref.OrderID != order.OrderID || p.Amount != order.Amount ||
 		s.Status != sdk.CheckoutSessionStatusOpen || s.PaymentStatus != sdk.CheckoutSessionPaymentStatusUnpaid {
 		return paykoi.CheckoutSession{}, paykoi.ErrInvalidResponse
@@ -169,6 +170,7 @@ func checkout(s *sdk.CheckoutSession, order paykoi.CreateRequest) (paykoi.Checko
 	}
 	u, err := url.Parse(s.URL)
 	if err != nil || u.Scheme != "https" || u.Host != "checkout.stripe.com" || u.User != nil ||
+		(u.Path != "/c/pay/"+s.ID && u.Path != "/pay/"+s.ID) ||
 		strings.ContainsAny(s.URL, " \\") || strings.IndexFunc(s.URL, unicode.IsControl) >= 0 {
 		return paykoi.CheckoutSession{}, paykoi.ErrInvalidResponse
 	}
@@ -179,14 +181,14 @@ func checkout(s *sdk.CheckoutSession, order paykoi.CreateRequest) (paykoi.Checko
 }
 
 func (c *Client) retrieve(ctx context.Context, id string) (*sdk.CheckoutSession, error) {
-	if c == nil || c.api == nil || !validSessionID(id) {
+	if c == nil || c.api == nil || !c.validSessionID(id) {
 		return nil, paykoi.ErrInvalidRequest
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	s, err := c.api.V1CheckoutSessions.Retrieve(ctx, id, nil)
-	if err = checkResponse(s, err); err != nil {
+	if err = c.checkResponse(s, err); err != nil {
 		return nil, err
 	}
 	if s.ID != id {
@@ -195,23 +197,23 @@ func (c *Client) retrieve(ctx context.Context, id string) (*sdk.CheckoutSession,
 	return s, nil
 }
 
-// LookupSession retrieves a test-mode Checkout Session by its cs_test_ ID.
+// LookupSession retrieves a Checkout Session in the configured environment.
 // Match the returned order ID and amount against the saved order before
 // fulfillment. A completed session can still be waiting for payment.
 func (c *Client) LookupSession(ctx context.Context, sessionID string) (paykoi.PaymentSnapshot, error) {
 	s, err := c.retrieve(ctx, sessionID)
 	if err != nil {
-		return paykoi.PaymentSnapshot{Account: account(), State: paykoi.PaymentUnknown}, err
+		return paykoi.PaymentSnapshot{Account: c.account(), State: paykoi.PaymentUnknown}, err
 	}
-	return sessionSnapshot(s)
+	return c.sessionSnapshot(s)
 }
 
 // The caller authenticates the API response or event and checks that it
-// explicitly declares test mode before using the decoded session.
-func sessionSnapshot(s *sdk.CheckoutSession) (paykoi.PaymentSnapshot, error) {
-	unknown := paykoi.PaymentSnapshot{Account: account(), State: paykoi.PaymentUnknown}
-	if s == nil || s.Livemode || s.Object != "checkout.session" || s.Mode != sdk.CheckoutSessionModePayment ||
-		!validSessionID(s.ID) || !validOrderID(s.ClientReferenceID) || s.Status == "" || s.PaymentStatus == "" ||
+// explicitly declares the expected mode before using the decoded session.
+func (c *Client) sessionSnapshot(s *sdk.CheckoutSession) (paykoi.PaymentSnapshot, error) {
+	unknown := paykoi.PaymentSnapshot{Account: c.account(), State: paykoi.PaymentUnknown}
+	if s == nil || s.Livemode != c.live || s.Object != "checkout.session" || s.Mode != sdk.CheckoutSessionModePayment ||
+		!c.validSessionID(s.ID) || !validOrderID(s.ClientReferenceID) || s.Status == "" || s.PaymentStatus == "" ||
 		(s.AdaptivePricing != nil && s.AdaptivePricing.Enabled) {
 		return unknown, paykoi.ErrInvalidResponse
 	}
@@ -222,13 +224,13 @@ func sessionSnapshot(s *sdk.CheckoutSession) (paykoi.PaymentSnapshot, error) {
 		return unknown, paykoi.ErrInvalidResponse
 	}
 	p := paykoi.PaymentSnapshot{
-		Account: account(), Ref: paykoi.PaymentRef{OrderID: s.ClientReferenceID},
+		Account: c.account(), Ref: paykoi.PaymentRef{OrderID: s.ClientReferenceID},
 		State: paykoi.PaymentUnknown, RawStatus: string(s.Status), RawSubStatus: string(s.PaymentStatus),
 		Amount: paykoi.Amount{Minor: s.AmountTotal / factor, Currency: code},
 	}
 	if pi := s.PaymentIntent; pi != nil {
-		if !validPaymentID(pi.ID) || pi.Livemode || pi.OnBehalfOf != nil || pi.TransferData != nil ||
-			(pi.Object != "" && pi.Object != "payment_intent") ||
+		if !validPaymentID(pi.ID) || pi.OnBehalfOf != nil || pi.TransferData != nil ||
+			(pi.Object != "" && (pi.Object != "payment_intent" || pi.Livemode != c.live)) ||
 			(pi.Currency != "" && pi.Currency != s.Currency) || (pi.Amount != 0 && pi.Amount != s.AmountTotal) ||
 			(s.PaymentStatus != sdk.CheckoutSessionPaymentStatusPaid && (pi.Status == sdk.PaymentIntentStatusSucceeded || pi.AmountReceived != 0)) {
 			return unknown, paykoi.ErrInvalidResponse
