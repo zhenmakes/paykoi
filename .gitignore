@@ -6,7 +6,13 @@
 *.key
 *.p12
 *.pfx
+*.crt
+*.cer
+*.der
+*.csr
 /secrets/
+/bills/
+/statements/
 
 # Local builds and test output
 /bin/

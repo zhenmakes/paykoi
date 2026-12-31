@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/zhenmakes/paykoi"
 )
@@ -79,14 +80,35 @@ func (c *Client) sign(data []byte) (string, error) {
 	return base64.StdEncoding.EncodeToString(sig), nil
 }
 
-func (c *Client) verify(data []byte, signature string) error {
+func (c *Client) verify(data []byte, signature, sn string) error {
 	sig, err := base64.StdEncoding.DecodeString(signature)
 	if err != nil {
 		return paykoi.ErrInvalidSignature
 	}
 	digest := sha256.Sum256(data)
-	if rsa.VerifyPKCS1v15(c.publicKey, crypto.SHA256, digest[:], sig) != nil {
+	verifyKey := func(key *rsa.PublicKey) bool {
+		return rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], sig) == nil
+	}
+	if c.certs == nil {
+		if verifyKey(c.publicKey) {
+			return nil
+		}
 		return paykoi.ErrInvalidSignature
 	}
-	return nil
+	// Some notifications and V3 responses omit the serial. Only try the
+	// locally pinned keys. A supplied serial always selects exactly one key.
+	trusted := c.certs.current.Load().alipay
+	now := time.Now()
+	if sn != "" {
+		if cert, ok := trusted[sn]; ok && cert.validAt(now) && verifyKey(cert.key) {
+			return nil
+		}
+		return paykoi.ErrInvalidSignature
+	}
+	for _, cert := range trusted {
+		if cert.validAt(now) && verifyKey(cert.key) {
+			return nil
+		}
+	}
+	return paykoi.ErrInvalidSignature
 }
