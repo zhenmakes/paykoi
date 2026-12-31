@@ -17,6 +17,10 @@
 
 [Stripe Checkout](docs/stripe.md) 已支持托管式一次性收款、多币种金额、按幂等键创建会话、重开未付款会话、主动查单和 Webhook 验签。使用官方 `stripe-go`，默认使用测试环境。生产环境须显式设置 `Live: true` 并提供对应密钥。两种模式均已通过本地合成测试，尚未使用商户账户联调。
 
+## EPUSDT 收银台
+
+[EPUSDT GMPay](docs/epusdt.md) 支持人民币计价、TRON 网络 USDT 收款。提供签名下单、公开状态查询和支付成功回调验签。仅在验签通过并核对订单、实付数量和收款地址后入账。已通过离线测试，尚未做真实链上联调。
+
 ## 运行支付宝直连沙箱示例
 
 1. 在[支付宝开放平台](https://open.alipay.com/)准备沙箱应用、商家 UID 和[沙箱买家账号](https://aipay.alipay.com/article/3725)。在沙箱应用中配置应用公钥。
